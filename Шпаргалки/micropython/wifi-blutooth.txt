@@ -1,0 +1,348 @@
+	--- WI-FI: БАЗОВЫЕ РЕЖИМЫ (ESP32 / PICO W) ---
+
+ = Что это:
+
+Wi-Fi на микроконтроллерах (ESP32, Pico W, ESP8266) — это полноценный сетевой стек.
+Два основных режима:
+- STA (Station / клиент) — плата подключается к роутеру и получает IP-адрес.
+- AP (Access Point / точка доступа) — плата создаёт свою сеть, к которой подключаются телефон/ноутбук.
+Можно одновременно держать включёнными STA и AP (режим AP-STA), но на Pico W и ESP32 это требует запаса RAM.
+
+ = Важно:
+
+- Wi-Fi работает на частоте 2.4 ГГц. 5 ГГц ESP32 и Pico W не поддерживают.
+- Потребление тока при активном Wi-Fi — десятки-сотни мА. Для батарейных проектов это критично.
+- На ESP32 частота CPU должна быть не ниже 80 МГц, иначе WLAN может зависнуть.
+
+
+
+	--- WI-FI: РЕЖИМ STA (ПОДКЛЮЧЕНИЕ К РОУТЕРУ) ---
+
+ = Универсальный код (ESP32 и Pico W):
+
+import network
+import time
+
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+
+timeout = 15
+start = time.time()
+while not wlan.isconnected():
+    if time.time() - start > timeout:
+        print('Не удалось подключиться')
+        break
+    time.sleep(0.5)
+
+if wlan.isconnected():
+    print('IP:', wlan.ifconfig()[0])
+
+ = Разница между ESP32 и Pico W:
+
+ESP32: константы network.STA_IF и network.AP_IF.
+Pico W: в старых прошивках встречаются network.WLAN.IF_STA / network.WLAN.IF_AP,
+в новых — network.STA_IF / network.AP_IF. Если код не работает, проверьте dir(network).
+
+ = Важно для Pico W:
+
+Инициализацию Wi-Fi (wlan.active(True)) нужно выполнять в главном потоке.
+MicroPython на Pico W имеет ограничения на работу с Wi-Fi из потоков.
+
+ = Полезные методы:
+
+wlan.isconnected()		# True/False
+wlan.ifconfig()			# (ip, mask, gateway, dns)
+wlan.status()			# network.STAT_GOT_IP при успехе
+wlan.scan()				# список доступных сетей (только в STA)
+wlan.disconnect()		# отключиться
+
+
+
+	--- WI-FI: РЕЖИМ AP (ТОЧКА ДОСТУПА) ---
+
+ = Создание сети на плате:
+
+import network
+
+ap = network.WLAN(network.AP_IF)
+ap.active(True)
+ap.config(essid='MyBoard-AP', password='12345678',
+          authmode=network.AUTH_WPA2_PSK)
+
+print('IP точки доступа:', ap.ifconfig()[0])	# обычно 192.168.4.1
+
+ = Параметры config():
+
+essid		# имя сети (SSID)
+password	# пароль (минимум 8 символов для WPA2)
+authmode	# network.AUTH_OPEN, AUTH_WPA_PSK, AUTH_WPA2_PSK, AUTH_WPA_WPA2_PSK
+channel		# канал Wi-Fi (1–13)
+hidden		# скрывать ли SSID
+
+
+ = Когда использовать AP:
+
+- Первичная настройка устройства (captive portal): плата поднимает AP, пользователь
+  подключается телефоном и вводит данные домашнего Wi-Fi.
+- Локальное управление без роутера: телефон подключается напрямую к плате.
+- Отладка, когда нет доступа к роутеру.
+
+
+
+	--- HTTP-КЛИЕНТ (urequests): ЗАПРОСЫ ИЗ ИНТЕРНЕТА ---
+
+ = GET-запрос:
+
+import urequests
+
+response = urequests.get('http://httpbin.org/get')
+print(response.status_code)
+print(response.text[:200])
+response.close()
+
+ = POST с JSON:
+
+import urequests
+import json
+
+data = json.dumps({'sensor': 'temp', 'value': 25.5})
+response = urequests.post('http://httpbin.org/post',
+                          data=data,
+                          headers={'Content-Type': 'application/json'})
+print(response.text)
+response.close()
+
+ = Важно:
+
+- urequests не идентичен requests из CPython. Многие «продвинутые» функции отсутствуют.
+- Для HTTPS требуется SSL-контекст и запас RAM. На ESP32 обычно работает,
+  на Pico W — с ограничениями.
+- Всегда вызывайте response.close(), иначе соединение останется висеть и съест память.
+
+
+
+	--- MQTT: ЛЁГКИЙ ПРОТОКОЛ ДЛЯ IoT ---
+
+ = Что это:
+
+MQTT — publish/subscribe протокол поверх TCP. Устройство подключается к брокеру
+(например, broker.hivemq.com или локальному Mosquitto), публикует сообщения в топики
+и подписывается на них. Идеален для телеметрии и удалённого управления.
+
+ = Установка библиотеки (если нет в прошивке):
+
+import mip
+mip.install('umqtt.simple')
+
+ = Публикация:
+
+from umqtt.simple import MQTTClient
+import network, time
+
+# Wi-Fi уже должен быть подключён (см. раздел STA)
+client = MQTTClient('my-esp32', 'broker.hivemq.com', port=1883)
+client.connect()
+client.publish(b'sensors/temp', b'25.5')
+client.disconnect()
+
+ = Подписка и приём:
+
+def on_message(topic, msg):
+    print('Topic:', topic, 'Msg:', msg)
+
+client = MQTTClient('my-esp32', 'broker.hivemq.com', port=1883)
+client.set_callback(on_message)
+client.connect()
+client.subscribe(b'sensors/command')
+
+while True:
+    client.check_msg()
+    time.sleep(1)
+
+ = Важно:
+
+- umqtt.simple — минимальный клиент. umqtt.robust добавляет автоматическое
+  переподключение и очередь сообщений.
+- Для TLS (порт 8883) нужен SSL-контекст и сертификат брокера; на микроконтроллерах
+  это требует RAM и аккуратной настройки.
+
+
+
+	--- BLUETOOTH: ЧТО ПОДДЕРЖИВАЕТСЯ, А ЧТО НЕТ ---
+
+ = Только BLE (Bluetooth Low Energy):
+
+MicroPython на ESP32 и Pico W поддерживает только BLE — Central, Peripheral,
+Broadcaster, Observer, GATT, L2CAP.
+Bluetooth Classic (SPP, A2DP, HID, PS3-контроллеры) в стандартных прошивках НЕДОСТУПЕН.
+
+ = Если нужен Classic:
+
+- Внешний модуль HC-05 / HC-06 по UART.
+- Переход на Arduino/ESP-IDF, где Classic-профили реализованы.
+- ESP32 технически поддерживает Classic, но в MicroPython нет биндингов; для сборки
+  кастомной прошивки с Classic может не хватить ресурсов вместе с Wi-Fi.
+
+
+
+	--- BLE: НИЗКОУРОВНЕВЫЙ МОДУЛЬ ubluetooth ---
+
+ = Базовое сканирование (Central / Observer):
+
+import bluetooth
+import ubluetooth
+
+ble = bluetooth.BLE()
+ble.active(True)
+
+def irq(event, data):
+    if event == ubluetooth.EVT_GAP_SCAN_RESULT:
+        addr_type, addr, adv_type, rssi, adv_data = data
+        print('Device:', addr, 'RSSI:', rssi)
+
+ble.irq(irq)
+ble.gap_scan(5000)		# сканировать 5 секунд
+
+ = Периферия (Peripheral / GATT-сервер, упрощённо):
+
+- Периферия регистрирует сервисы и характеристики, рекламируется (advertise)
+  и ждёт подключения Central.
+- Значения характеристик хранятся локально; Central может их читать, писать,
+  а периферия — отправлять notify.
+
+ = Важно:
+
+- ubluetooth — низкоуровневый API с обработчиками прерываний (IRQ). Для простых
+  задач удобнее aioble.
+- В обработчике прерывания нельзя делать долгие операции и выделять много памяти.
+
+
+
+	--- BLE: БИБЛИОТЕКА aioble (ASYNCIO, РЕКОМЕНДУЕТСЯ) ---
+
+ = Что это:
+
+aioble — высокоуровневая asyncio-обёртка над bluetooth. Все операции (scan, connect,
+read/write, notify) являются awaitable и поддерживают таймауты.
+Роли: Broadcaster, Peripheral, Observer (scanner), Central, GATT Client, GATT Server, L2CAP, Security.
+
+ = Сканирование (Central / Observer):
+
+import aioble
+import asyncio
+
+async def find_devices():
+    async with aioble.scan(duration_ms=5000, active=True) as scanner:
+        async for result in scanner:
+            print(result.device.addr_hex(), result.rssi, result.name())
+
+asyncio.run(find_devices())
+
+ = Подключение и чтение характеристики (Central):
+
+import aioble
+import asyncio
+import bluetooth
+
+_HR_SERVICE = bluetooth.UUID(0x180D)
+_HR_MEASUREMENT = bluetooth.UUID(0x2A37)
+
+async def connect_and_read():
+    device = None
+    async with aioble.scan(duration_ms=5000, active=True) as scanner:
+        async for result in scanner:
+            if _HR_SERVICE in result.services():
+                device = result.device
+                break
+    if device is None:
+        return
+    async with await device.connect() as conn:
+        service = await conn.service(_HR_SERVICE)
+        char = await service.characteristic(_HR_MEASUREMENT)
+        await char.subscribe(notify=True)
+        while True:
+            data = await char.notified()
+            print("notify:", data)
+
+asyncio.run(connect_and_read())
+
+ = Периферия (Broadcaster / GATT-сервер, упрощённо):
+
+import aioble
+import asyncio
+import bluetooth
+import struct
+
+_ENV_SERVICE = bluetooth.UUID(0x181A)
+_TEMP_CHAR = bluetooth.UUID(0x2A6E)
+
+def encode_temperature(deg_c):
+    return struct.pack("<h", round(deg_c * 100))
+
+service = aioble.Service(_ENV_SERVICE)
+temp_char = aioble.Characteristic(service, _TEMP_CHAR, read=True, notify=True)
+aioble.register_services(service)
+
+async def advertise():
+    connection = await aioble.advertise(250_000, name="MySensor",
+                                        services=[_ENV_SERVICE])
+    print("Подключился Central:", connection.device)
+
+asyncio.run(advertise())
+
+ = Важно:
+
+- aioble использует asyncio. Блокирующие операции (time.sleep, долгие циклы)
+  останавливают цикл событий — используйте await asyncio.sleep_ms().
+- Для Pico W: Wi-Fi и BLE используют один чип CYW43. Одновременная активная работа
+  Wi-Fi и BLE возможна, но требует запаса RAM и аккуратной настройки[reference:8].
+
+
+
+	--- БЫСТРЫЙ СТАРТ: Wi-Fi + HTTP НА ESP32 ЗА 30 СЕКУНД ---
+
+1. Подключить ESP32 по USB, открыть Thonny, выбрать интерпретатор MicroPython (ESP32).
+2. Написать:
+
+import network, urequests, time
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+while not wlan.isconnected():
+    time.sleep(0.5)
+r = urequests.get('http://httpbin.org/get')
+print(r.text[:100])
+r.close()
+
+3. F5 — код выполнится на плате.
+
+
+
+	--- БЫСТРЫЙ СТАРТ: BLE-ТЕРМОМЕТР НА ESP32 (aioble) ---
+
+1. Установить aioble, если его нет в прошивке:
+
+import mip
+mip.install('aioble')
+
+2. Код (периферия рекламирует сервис температуры и шлёт notify):
+
+import aioble, asyncio, bluetooth, struct
+from machine import Pin
+
+_ENV = bluetooth.UUID(0x181A)
+_TEMP = bluetooth.UUID(0x2A6E)
+
+svc = aioble.Service(_ENV)
+ch = aioble.Characteristic(svc, _TEMP, read=True, notify=True)
+aioble.register_services(svc)
+
+async def main():
+    conn = await aioble.advertise(250_000, name="ESP32-Temp", services=[_ENV])
+    while True:
+        t = 25.0		# здесь можно читать реальный датчик
+        ch.write(struct.pack("<h", int(t * 100)), send_update=True)
+        await asyncio.sleep(2)
+
+asyncio.run(main())

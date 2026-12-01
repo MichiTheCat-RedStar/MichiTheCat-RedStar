@@ -36,7 +36,7 @@ mpremote fs cp main.py :main.py	# на плату (автозапуск)
 mpremote fs cp :log.txt log.txt	# с платы
 mpremote fs ls					# список файлов
 mpremote reset					# перезагрузить
-mpremote mount .					# монтировать текущую папку
+mpremote mount .				# монтировать текущую папку
 
 
 
