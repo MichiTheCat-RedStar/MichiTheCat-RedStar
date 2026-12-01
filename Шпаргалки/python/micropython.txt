@@ -1,0 +1,1569 @@
+	--- УСТАНОВКА И ПОДКЛЮЧЕНИЕ (DEBIAN) ---
+
+ = mpremote:
+
+- Установка через pipx (рекомендуется):
+
+sudo apt update && sudo apt install pipx
+pipx install mpremote
+pipx ensurepath
+source ~/.bashrc
+
+
+- Установка через pip (если не смущает externally-managed):
+
+pip install --user mpremote
+
+
+ = esptool (прошивка):
+
+- Установка:
+
+sudo apt install esptool
+
+
+- Проверка подключения платы:
+
+esptool.py --port /dev/ttyUSB0 chip_id		# или /dev/ttyACM0
+
+
+ = Права на последовательный порт:
+
+- Добавить пользователя в группу dialout (однократно, затем перелогиниться):
+
+sudo usermod -aG dialout $USER
+
+
+- Быстрая проверка портов:
+
+ls /dev/ttyUSB* /dev/ttyACM*
+
+
+
+	--- ПРОШИВКА MICROPYTHON ---
+
+ = ESP32:
+
+- Стереть flash:
+
+esptool.py --chip esp32 --port /dev/ttyUSB0 erase_flash
+
+
+- Записать прошивку (смещение 0x1000):
+
+esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
+  write_flash -z 0x1000 ESP32_GENERIC-*.bin
+
+
+ = ESP8266:
+
+- Стереть flash:
+
+esptool.py --chip esp8266 --port /dev/ttyUSB0 erase_flash
+
+
+- Записать прошивку (смещение 0x0):
+
+esptool.py --chip esp8266 --port /dev/ttyUSB0 --baud 460800 \
+  write_flash -z 0x0 ESP8266_GENERIC-*.bin
+
+
+- Примечание:
+
+Смещение и имя файла зависят от платы и версии прошивки. Актуальные .bin
+берутся с micropython.org/download. Для ESP32-S3/C3 смещение может быть 0x0,
+проверяйте страницу конкретной платы.
+
+
+
+	--- РАБОТА С mpremote ---
+
+ = Базовое подключение:
+
+- Автоподключение к первому USB-порту и вход в REPL:
+
+mpremote
+
+
+- Явное подключение к порту:
+
+mpremote connect /dev/ttyUSB0
+
+
+- Выход из REPL:
+
+Ctrl-]		# или Ctrl-x
+
+
+ = Выполнение кода:
+
+- Запустить локальный скрипт из RAM (без копирования на плату):
+
+mpremote run script.py
+
+
+- Выполнить одну строку и выйти:
+
+mpremote exec "print('hello')"
+
+
+- Мягкий сброс (soft reset):
+
+mpremote soft-reset
+
+
+- Жёсткий сброс (hard reset):
+
+mpremote reset
+
+
+ = Файловая система:
+
+- Список файлов на устройстве:
+
+mpremote fs ls
+
+
+- Скопировать локальный файл на плату:
+
+mpremote fs cp main.py :main.py
+
+
+- Скопировать файл с платы локально:
+
+mpremote fs cp :boot.py boot.py
+
+
+- Удалить файл на плате:
+
+mpremote fs rm :old.py
+
+
+- Создать каталог на плате:
+
+mpremote fs mkdir :lib
+
+
+ = Монтирование локальной папки (удобная разработка):
+
+- Смонтировать текущую папку на плату (файлы видны как на устройстве):
+
+mpremote mount .
+
+
+- После mount изменения в локальных файлах сразу видны в REPL.
+
+
+
+	--- GPIO (machine.Pin) ---
+
+ = Базовая настройка пина:
+
+- Импорт и создание выхода:
+
+from machine import Pin
+led = Pin(2, Pin.OUT)
+
+
+- Установить высокий/низкий уровень:
+
+led.value(1)
+led.value(0)
+
+
+- Инвертировать состояние:
+
+led.toggle()
+
+
+ = Вход с подтяжкой:
+
+- Кнопка с внутренней подтяжкой к питанию:
+
+btn = Pin(4, Pin.IN, Pin.PULL_UP)
+btn.value()		# 1 — отпущена, 0 — нажата
+
+
+ = Альтернативные вызовы:
+
+led.on()		# то же, что value(1)
+led.off()		# то же, что value(0)
+
+
+
+	--- PWM (machine.PWM) ---
+
+ = Создание и настройка:
+
+- Создать PWM на пине 2, частота 1000 Гц, заполнение 50%:
+
+from machine import Pin, PWM
+pwm = PWM(Pin(2), freq=1000, duty=512)		# duty 0..1023
+
+
+- Изменить частоту и заполнение:
+
+pwm.freq(500)
+pwm.duty(256)		# 25%
+
+
+ = Плавное изменение яркости (пример):
+
+from time import sleep_ms
+for d in range(0, 1024, 64):
+    pwm.duty(d)
+    sleep_ms(50)
+
+
+
+	--- ADC (machine.ADC) ---
+
+ = Чтение аналогового значения:
+
+- Создать ADC на пине 34 (ESP32) и прочитать:
+
+from machine import ADC, Pin
+adc = ADC(Pin(34))
+adc.atten(ADC.ATTN_11DB)		# диапазон до ~3.3 В (зависит от порта)
+value = adc.read()			# 0..4095
+voltage = adc.read_uv() / 1_000_000	# в вольтах (если поддерживается)
+
+
+- Примечание:
+
+На ESP8266 ADC имеет один канал (пин 0, 0..1024, 0..1.0 В). На ESP32 —
+несколько каналов, диапазон зависит от atten. Сверяйтесь с quick reference
+для своей платы.
+
+
+
+	--- I2C (machine.I2C / SoftI2C) ---
+
+ = Аппаратный I2C:
+
+- Инициализация (ESP32: scl=22, sda=21):
+
+from machine import I2C, Pin
+i2c = I2C(0, scl=Pin(22), sda=Pin(21), freq=100000)
+
+
+- Сканирование шины:
+
+i2c.scan()		# список адресов устройств
+
+
+ = Чтение/запись:
+
+- Прочитать 4 байта от slave 0x1D:
+
+data = i2c.readfrom(0x1D, 4)
+
+
+- Прочитать 1 байт из памяти 0x0D:
+
+val = i2c.readfrom_mem(0x1D, 0x0D, 1)
+
+
+- Записать байт в память:
+
+i2c.writeto_mem(0x1D, 0x0D, b'\x01')
+
+
+ = Программный I2C (SoftI2C):
+
+from machine import SoftI2C, Pin
+i2c = SoftI2C(scl=Pin(5), sda=Pin(4), freq=100000)
+
+
+
+	--- SPI (machine.SPI) ---
+
+ = Инициализация:
+
+- Аппаратный SPI (пример для ESP32):
+
+from machine import SPI, Pin
+spi = SPI(1, baudrate=1_000_000, polarity=0, phase=0,
+          sck=Pin(18), mosi=Pin(23), miso=Pin(19))
+
+
+- Программный SPI (SoftSPI):
+
+from machine import SoftSPI, Pin
+spi = SoftSPI(baudrate=500_000, polarity=0, phase=0,
+              sck=Pin(14), mosi=Pin(13), miso=Pin(12))
+
+
+ = Обмен данными:
+
+- Записать и одновременно прочитать:
+
+rx = spi.write(b'\x01\x02')
+rx = spi.read(4)
+rx = spi.write_readinto(b'\x01\x02', bytearray(2))
+
+
+
+	--- UART (machine.UART) ---
+
+ = Инициализация:
+
+- UART1 на пинах TX=16, RX=17:
+
+from machine import UART, Pin
+uart = UART(1, baudrate=9600, tx=Pin(16), rx=Pin(17))
+
+
+- Альтернативно:
+
+uart = UART(1, 9600)		# если пины по умолчанию известны
+
+
+ = Чтение и запись:
+
+- Отправить строку:
+
+uart.write('Hello\n')
+
+
+- Прочитать доступные байты:
+
+data = uart.read()		# None, если нет данных
+data = uart.read(10)	# прочитать до 10 байт
+
+
+- Проверить, есть ли данные:
+
+uart.any()
+
+
+
+	--- WI-FI (network.WLAN) ---
+
+ = Режим станции (STA):
+
+- Подключение к точке доступа:
+
+import network
+wlan = network.WLAN(network.WLAN.IF_STA)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+
+
+- Ожидание подключения:
+
+while not wlan.isconnected():
+    pass
+print(wlan.ifconfig())		# (ip, mask, gw, dns)
+
+
+ = Режим точки доступа (AP):
+
+- Создать сеть:
+
+ap = network.WLAN(network.WLAN.IF_AP)
+ap.active(True)
+ap.config(essid='MyMicroPython', password='12345678')
+
+
+ = Примечание:
+
+На некоторых портах (например, RP2040 с CYW43) константы могут быть
+network.STA_IF / network.AP_IF. Проверяйте `dir(network)` в REPL.
+
+
+
+	--- ПОЛЕЗНЫЕ МОДУЛИ ---
+
+ = time / utime:
+
+- Задержки:
+
+from time import sleep, sleep_ms, sleep_us
+sleep(1)		# секунды
+sleep_ms(500)	# миллисекунды
+sleep_us(100)	# микросекунды
+
+
+- Тики и время:
+
+import time
+time.ticks_ms()
+time.ticks_us()
+time.time()		# секунды с начала эпохи (если RTC установлен)
+
+
+ = os (файловая система на плате):
+
+import os
+os.listdir()
+os.mkdir('data')
+os.remove('file.txt')
+os.rename('a.txt', 'b.txt')
+os.stat('main.py')
+
+
+ = sys:
+
+import sys
+sys.platform		# строка вида 'esp32'
+sys.version
+sys.implementation
+
+
+ = machine (сброс и частота):
+
+import machine
+machine.freq()			# текущая частота CPU
+machine.freq(160_000_000)	# установить (зависит от порта)
+machine.reset()			# жёсткий сброс
+
+
+
+	--- ОТЛАДКА И REPL ---
+
+ = Вход в REPL:
+
+- Через mpremote:
+
+mpremote repl
+
+
+- Через обычный экранный терминал (если mpremote недоступен):
+
+screen /dev/ttyUSB0 115200
+# выход: Ctrl-a, затем k, затем y
+
+
+ = Прерывание программы:
+
+- В REPL нажать Ctrl-C.
+
+
+- Мягкий сброс из REPL:
+
+import machine
+machine.soft_reset()
+
+
+ = Просмотр исключений:
+
+- REPL печатает traceback автоматически.
+- Для чтения кода ошибки в скрипте можно использовать:
+
+try:
+    ...
+except Exception as e:
+    print('Error:', e)
+
+
+
+	--- БЫСТРЫЙ СТАРТ: МИГАНИЕ СВЕТОДИОДОМ ---
+
+- Файл blink.py для ESP32 (светодиод на GPIO2):
+
+from machine import Pin
+from time import sleep
+
+led = Pin(2, Pin.OUT)
+while True:
+    led.toggle()
+    sleep(0.5)
+
+
+- Запуск без копирования на плату:
+
+mpremote run blink.py
+
+
+- Запуск с копированием как main.py (автозапуск после сброса):
+
+mpremote fs cp blink.py :main.py
+mpremote reset
+
+
+
+	--- RASPBERRY PI PICO (RP2040/RP2350) ---
+
+ = Особенности платформы:
+
+- Микроконтроллер RP2040 (Pico) или RP2350 (Pico 2):
+  - Двухъядерный ARM Cortex-M0+ (RP2040) или Cortex-M33/RISC-V (RP2350).
+  - 264 КБ SRAM (RP2040), 520 КБ (RP2350).
+  - 2 МБ или 4 МБ Flash на плате.
+- Pico W / Pico 2 W: добавляют Wi-Fi (CYW43439) и Bluetooth.
+- Прошивка MicroPython: .uf2 файл, загружается в режиме BOOTSEL (удерживать кнопку при подключении USB).
+
+
+ = Установка MicroPython:
+
+- Скачать .uf2 с micropython.org/download/RPI_PICO (или RPI_PICO_W).
+- Подключить Pico с зажатой кнопкой BOOTSEL — появится диск RPI-RP2.
+- Скопировать .uf2 на этот диск, плата перезагрузится.
+
+
+ = Частота CPU и периферии:
+
+- Узнать текущую частоту:
+
+import machine
+machine.freq()			# по умолчанию 125_000_000 (125 МГц)
+
+
+- Установить частоту CPU (и периферии):
+
+machine.freq(240_000_000)			# CPU 240 МГц, периферия 48 МГц
+machine.freq(125_000_000, 125_000_000)	# CPU и UART/SPI на 125 МГц
+
+
+- Примечание: диапазон примерно от <48 МГц до ~250 МГц. Периферийная частота — 48 МГц или равна CPU.
+
+
+ = Wi-Fi на Pico W:
+
+- Подключение к точке доступа (станция):
+
+import network
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+while not wlan.isconnected():
+    pass
+print(wlan.ifconfig())
+
+
+- Сканирование сетей:
+
+wlan.scan()
+
+
+- Режим точки доступа (AP):
+
+ap = network.WLAN(network.AP_IF)
+ap.config(essid='Pico-AP', password='12345678')
+ap.active(True)
+ap.config(max_clients=4)
+
+
+- Важно: на Pico W инициализацию Wi-Fi (`wlan.active(True)`) нужно выполнять в главном потоке — MicroPython имеет ограничения на работу с Wi-Fi из потоков.
+
+
+
+	--- ДИСПЛЕИ (SSD1306, ILI9341) ---
+
+ = SSD1306 OLED (I2C):
+
+- Подключение: VCC -> 3.3V, GND -> GND, SCL -> GPIOx, SDA -> GPIOy.
+- Драйвер ssd1306 обычно уже включён в прошивку MicroPython для ESP32/Pico.
+- Инициализация и вывод текста:
+
+from machine import Pin, I2C
+import ssd1306
+
+i2c = I2C(0, scl=Pin(22), sda=Pin(21))		# пример для ESP32
+oled = ssd1306.SSD1306_I2C(128, 64, i2c, addr=0x3C)
+oled.text('Hello, MicroPython!', 0, 0)
+oled.show()
+
+
+- Основные графические примитивы (наследуются от FrameBuffer):
+
+oled.fill(0)					# очистить экран (0 — чёрный)
+oled.pixel(x, y, 1)				# поставить пиксель
+oled.hline(x, y, w, 1)			# горизонтальная линия
+oled.vline(x, y, h, 1)			# вертикальная линия
+oled.line(x1, y1, x2, y2, 1)	# линия
+oled.rect(x, y, w, h, 1)		# прямоугольник (контур)
+oled.fill_rect(x, y, w, h, 1)	# залитый прямоугольник
+oled.show()						# отправить буфер на дисплей
+
+
+- Управление питанием и ориентацией:
+
+oled.poweroff()		# выключить (пиксели в памяти сохраняются)
+oled.poweron()		# включить
+oled.contrast(255)	# яркость (0..255)
+oled.invert(1)		# инверсия цветов
+oled.rotate(True)	# поворот на 180°
+
+
+- SSD1306 по SPI (если нужен другой интерфейс): используется `ssd1306.SSD1306_SPI(128, 64, spi, dc, rst, cs)`.
+
+
+ = ILI9341 TFT (SPI):
+
+- Подключение (типично): VCC, GND, CS, RESET, DC, MOSI, SCK, LED (подсветка).
+- Драйверы различаются; часто используют библиотеку `ili9341.py` от rdagger или аналогичную.
+- Инициализация (пример с библиотекой ili9341):
+
+from machine import Pin, SPI
+import ili9341
+
+spi = SPI(1, baudrate=60_000_000, sck=Pin(14), mosi=Pin(13))
+display = ili9341.Display(spi, cs=Pin(15), dc=Pin(2), rst=Pin(15),
+                          width=320, height=240, rotation=90)
+display.clear(ili9341.color565(0, 0, 0))
+
+
+- Вывод текста и фигур (зависит от библиотеки):
+
+display.draw_text(10, 10, 'Hello', ili9341.color565(255, 255, 255),
+                  ili9341.color565(0, 0, 0))
+display.fill_rectangle(0, 0, 100, 50, ili9341.color565(255, 0, 0))
+
+
+- Примечание: ILI9341 поддерживает разрешение до 240x320; для других размеров (например, 240x380) может потребоваться другая модель контроллера.
+
+
+
+	--- КАМЕРЫ (OV2640 / OV5640) ---
+
+ = Поддержка камер:
+
+- Камера OV2640 (2 Мп) и OV5640 (5 Мп) поддерживаются на ESP32 через сторонние прошивки или модули.
+- Готовые прошивки с камерой: micropython-camera-API (cnadler86) или micropython-camera-driver.
+- На Raspberry Pi Pico камера напрямую не поддерживается (нет DVP-интерфейса), но можно использовать внешние решения (например, ArduCAM по SPI/I2C) — требуются отдельные библиотеки.
+
+
+ = Базовый пример (ESP32 + OV2640, micropython-camera-API):
+
+from camera import Camera, GrabMode, PixelFormat, FrameSize
+
+cam = Camera(pixel_format=PixelFormat.JPEG,
+             frame_size=FrameSize.QVGA,	# 320x240
+             jpeg_quality=90,
+             fb_count=2,
+             grab_mode=GrabMode.WHEN_EMPTY)
+cam.init()
+
+# Захват кадра
+frame = cam.capture()		# bytes (JPEG)
+
+# Сохранение в файл
+with open('photo.jpg', 'wb') as f:
+    f.write(frame)
+
+
+ = Настройка параметров:
+
+- Размер кадра: QVGA (320x240), VGA (640x480), SVGA (800x600) и др. (зависит от модели).
+- Качество JPEG: 0–100.
+- Формат пикселей: JPEG, RGB565, GRAYSCALE (зависит от API).
+- Управление экспозицией, усилением, балансом белого — через методы объекта Camera (см. документацию проекта).
+
+
+
+	--- WI-FI: MQTT, HTTP, WEBSOCKET ---
+
+ = MQTT (umqtt.simple / umqtt.robust):
+
+- Установка библиотеки (если нет в прошивке):
+
+import mip
+mip.install('umqtt.simple')
+
+
+- Подключение к брокеру и публикация:
+
+from umqtt.simple import MQTTClient
+import network, time
+
+# Wi-Fi должен быть уже подключён
+client = MQTTClient('micropython-client', 'broker.example.com', port=1883,
+                    user='user', password='pass', keepalive=60)
+client.connect()
+client.publish(b'sensors/temp', b'25.5')
+client.disconnect()
+
+
+- Подписка и приём сообщений:
+
+def on_message(topic, msg):
+    print('Topic:', topic, 'Msg:', msg)
+
+client.set_callback(on_message)
+client.connect()
+client.subscribe(b'sensors/command')
+while True:
+    client.check_msg()
+    time.sleep(1)
+
+
+- Для TLS-портов (8883) используйте `ssl=True` (если поддерживается) и передавайте параметры SSL.
+
+
+ = HTTP-клиент (urequests):
+
+- GET-запрос:
+
+import urequests
+response = urequests.get('http://httpbin.org/get')
+print(response.status_code)
+print(response.text)
+response.close()
+
+
+- POST с JSON:
+
+import urequests
+import json
+
+data = json.dumps({'sensor': 'temp', 'value': 25.5})
+response = urequests.post('http://httpbin.org/post',
+                          data=data,
+                          headers={'Content-Type': 'application/json'})
+print(response.text)
+response.close()
+
+
+- Важно: MicroPython `urequests` не идентичен `requests` из CPython; для HTTPS требуется SSL-контекст (см. раздел «Безопасность»).
+
+
+ = WebSocket:
+
+- Синхронный клиент (micropython-websocket):
+
+import websocket
+ws = websocket.create_connection('ws://192.168.1.100:8765')
+ws.send('Hello from MicroPython')
+reply = ws.recv()
+print(reply)
+ws.close()
+
+
+- Асинхронный вариант (micropython-websockets, uasyncio):
+
+import uasyncio as asyncio
+import websockets
+
+async def main():
+    async with websockets.connect('ws://192.168.1.100:8765') as ws:
+        await ws.send('Hello')
+        reply = await ws.recv()
+        print(reply)
+
+asyncio.run(main())
+
+
+- Для Pico W можно реализовать WebSocket вручную через `socket` (стандартный модуль), но это требует обработки handshake и фреймов.
+
+
+
+	--- BLUETOOTH BLE (ESP32) ---
+
+ = Базовое сканирование (центральное устройство):
+
+import bluetooth
+import ubluetooth
+
+ble = bluetooth.BLE()
+ble.active(True)
+
+def irq(event, data):
+    if event == ubluetooth.EVT_GAP_SCAN_RESULT:
+        addr_type, addr, adv_type, rssi, adv_data = data
+        print('Device:', addr, 'RSSI:', rssi)
+
+ble.irq(irq)
+ble.gap_scan(5000)		# сканировать 5 секунд
+
+
+ = Подключение к периферийному устройству (упрощённо):
+
+conn = ble.connect(addr_type, addr)
+
+
+ = Безопасность BLE (сопряжение и шифрование):
+
+ble.config(le_secure=True)
+ble.config(bond=True)
+ble.config(mitm=True)		# защита от man-in-the-middle
+ble.config(io=ble.IO_CAPABILITY_DISPLAY_ONLY)	# или NO_INPUT_OUTPUT и т.п.
+
+
+- Библиотека `aioble` (asyncio) упрощает работу с BLE:
+
+import aioble
+device = await aioble.scan(5000).find()
+connection = await device.connect()
+service = await connection.service(uuid)
+
+
+- Подробности зависят от роли (central/peripheral) и требований безопасности.
+
+
+
+	--- БЕЗОПАСНОСТЬ: SSL/TLS И ХРАНЕНИЕ СЕКРЕТОВ ---
+
+ = SSL/TLS (модуль ssl):
+
+- Оборачивание сокета:
+
+import socket
+import ssl
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.connect(('example.com', 443))
+ssock = ssl.wrap_socket(sock, server_hostname='example.com')
+# далее ssock.send() / ssock.recv()
+
+
+- Проверка сертификата сервера:
+
+- `ssl.CERT_REQUIRED` — проверять цепочку (рекомендуется для продакшена).
+- `ssl.CERT_NONE` — не проверять (небезопасно).
+- `ssl.CERT_OPTIONAL` — поведение зависит от порта (на mbedtls обычно не проверяет).
+
+
+- Загрузка CA-сертификатов:
+
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+context.load_verify_locations(cafile='ca.pem')	# или cadata=ca_bytes
+ssock = context.wrap_socket(sock, server_hostname='example.com')
+
+
+- Примечание: на некоторых портах (например, mbedtls) `CERT_NONE` и `CERT_OPTIONAL` не валидируют сертификат; только `CERT_REQUIRED` выполняет реальную проверку.
+
+
+ = Хранение паролей и ключей:
+
+- В MicroPython нет аппаратного защищённого хранилища (secure element), как в некоторых промышленных MCU.
+- Основной способ — файл на Flash. Риски: при физическом доступе к устройству файл можно прочитать.
+- Рекомендации:
+  - Не хранить секреты в открытом виде в `main.py`, если устройство может быть скомпрометировано.
+  - Использовать отдельный файл `secrets.py`, который не синхронизируется в публичный репозиторий.
+  - По возможности применять шифрование (например, библиотека `unosql` с AES) для чувствительных данных.
+  - На ESP32 можно включить flash-шифрование и secure boot (если поддерживается производителем) — это защитит от чтения Flash извне.
+
+
+
+	--- ДАТЧИКИ И ИСПОЛНИТЕЛЬНЫЕ УСТРОЙСТВА ---
+
+ = DHT11 / DHT22 (температура и влажность):
+
+- Подключение: VCC, GND, DATA -> GPIO.
+- Инициализация и чтение:
+
+import dht
+import machine
+import time
+
+d = dht.DHT22(machine.Pin(4))		# или dht.DHT11
+time.sleep(1)						# датчику нужно время после включения
+d.measure()
+print('Temp:', d.temperature(), 'Hum:', d.humidity())
+
+
+- DHT22 имеет разрешение 0.1 °C и 0.1 %, DHT11 — целые значения.
+
+
+ = BME280 (температура, влажность, давление, I2C):
+
+- Подключение по I2C (адрес 0x76 или 0x77).
+- Библиотека `bme280` (например, из micropython-lib или отдельно).
+- Пример:
+
+from machine import I2C, Pin
+import bme280
+
+i2c = I2C(0, scl=Pin(22), sda=Pin(21))
+bme = bme280.BME280(i2c=i2c)
+print(bme.temperature)		# °C
+print(bme.pressure)			# hPa
+print(bme.humidity)			# %
+
+
+- Примечание: на Pico встроенные подтяжки I2C могут быть слабыми (около 47 кОм); для длинных линий или нескольких устройств может потребоваться внешняя подтяжка 4.7–10 кОм.
+
+
+ = Сервоприводы (PWM, 50 Гц):
+
+- Стандартный сервопривод управляется импульсами 500–2500 мкс, период 20 мс (50 Гц).
+- Пример для ESP32 (PWM с duty 0–1023):
+
+from machine import Pin, PWM
+import time
+
+servo = PWM(Pin(13), freq=50)
+# Установка угла: 0° -> ~500 мкс, 90° -> ~1500 мкс, 180° -> ~2500 мкс
+def set_angle(angle):
+    min_us, max_us = 500, 2500
+    us = min_us + (max_us - min_us) * angle // 180
+    duty = int(us * 1023 * 50 // 1_000_000)
+    servo.duty(duty)
+
+set_angle(90)
+time.sleep(1)
+servo.deinit()
+
+
+- Для Pico можно использовать `machine.PWM` аналогично; некоторые порты имеют готовый класс `Servo` (например, pyboard).
+
+
+
+	--- СОЕДИНЕНИЕ УСТРОЙСТВ (UART, I2C, SPI) ---
+
+ = UART (между платами):
+
+- Инициализация (ESP32, UART1, TX=16, RX=17):
+
+from machine import UART, Pin
+uart = UART(1, baudrate=115200, tx=Pin(16), rx=Pin(17))
+
+
+- Отправка и приём:
+
+uart.write('ping\n')
+if uart.any():
+    data = uart.read()
+    print(data)
+
+
+- Соединение: TX одной платы -> RX другой, GND -> GND. Уровни 3.3 В (не 5 В!).
+
+
+ = I2C (несколько устройств на шине):
+
+- Аппаратный I2C (ESP32: SCL=22, SDA=21):
+
+from machine import I2C, Pin
+i2c = I2C(0, scl=Pin(22), sda=Pin(21), freq=100000)
+i2c.scan()		# список адресов
+
+
+- Подключение: SCL -> SCL, SDA -> SDA, GND -> GND, питание 3.3 В. Для нескольких устройств — параллельно на те же линии.
+
+
+ = SPI (быстрые периферийные устройства):
+
+- ESP32: SCK=18, MOSI=23, MISO=19, CS — отдельный пин для каждого устройства.
+
+from machine import SPI, Pin
+spi = SPI(1, baudrate=1_000_000, polarity=0, phase=0,
+          sck=Pin(18), mosi=Pin(23), miso=Pin(19))
+
+
+- Управление CS вручную:
+
+cs = Pin(5, Pin.OUT)
+cs.value(0)			# выбрать устройство
+spi.write(b'\x01\x02')
+cs.value(1)			# отпустить
+
+
+
+	--- БЫСТРЫЙ СТАРТ: PICO W + OLED + DHT22 ---
+
+- Файл main.py (светодиод на GPIO15, OLED на I2C0, DHT22 на GPIO4):
+
+from machine import Pin, I2C
+import ssd1306, dht, time, network
+
+# OLED
+i2c = I2C(0, scl=Pin(1), sda=Pin(0), freq=400_000)
+oled = ssd1306.SSD1306_I2C(128, 64, i2c)
+
+# DHT22
+sensor = dht.DHT22(Pin(4))
+
+# Wi-Fi (Pico W)
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+
+while True:
+    try:
+        sensor.measure()
+        t = sensor.temperature()
+        h = sensor.humidity()
+        oled.fill(0)
+        oled.text('Temp: {:.1f} C'.format(t), 0, 0)
+        oled.text('Hum:  {:.1f} %'.format(h), 0, 16)
+        oled.text('WiFi: {}'.format('OK' if wlan.isconnected() else '...'), 0, 32)
+        oled.show()
+    except OSError:
+        oled.fill(0)
+        oled.text('Sensor error', 0, 0)
+        oled.show()
+    time.sleep(2)
+
+
+
+	--- ЭНЕРГОСБЕРЕЖЕНИЕ: DEEP SLEEP ---
+
+ = machine.deepsleep() и light sleep:
+
+- Полный сон (deep sleep) на ESP32: останавливает CPU и периферию, потребление ~5 мкА; пробуждение сбрасывает программу (как reset):
+
+import machine
+machine.deepsleep(10_000)		# проснуться через 10 секунд (мс)
+
+
+- Пробуждение по пину (ESP32):
+
+import machine
+from machine import Pin
+pin = Pin(4, Pin.IN, Pin.PULL_UP)
+machine.deepsleep()		# проснётся при изменении уровня на пине (настройка wake-пина зависит от порта)
+
+
+- Причина пробуждения:
+
+import machine
+cause = machine.reset_cause()
+if cause == machine.DEEPSLEEP_RESET:
+    print('Проснулись из deep sleep')
+elif cause == machine.PWRON_RESET:
+    print('Включение питания / сброс')
+
+
+- Light sleep (меньше экономии, но программа продолжается) зависит от порта; на ESP32 через `machine.lightsleep(ms)` (если поддерживается прошивкой).
+
+
+ = Практика для батарейных устройств:
+
+- Перед сном отключайте периферию (дисплеи, датчики), переводите пины в безопасное состояние.
+- Не держите включённым Wi-Fi во сне: `deepsleep` его отключает; для `lightsleep` отключайте явно.
+- На Pico deep sleep отсутствует как отдельный режим; энергосбережение сильнее зависит от отключения периферии и снижения частоты (`machine.freq()`).
+
+
+
+	--- ASYNCIO (uasyncio) ---
+
+ = Базовый запуск:
+
+- В современных прошивках модуль доступен как `asyncio`; в старых — `uasyncio`:
+
+import asyncio
+
+async def blink(led, period_ms):
+    while True:
+        led.toggle()
+        await asyncio.sleep_ms(period_ms)
+
+async def main():
+    led1 = machine.Pin(2, machine.Pin.OUT)
+    led2 = machine.Pin(4, machine.Pin.OUT)
+    await asyncio.gather(blink(led1, 500), blink(led2, 800))
+
+asyncio.run(main())
+
+
+ = Планирование задач:
+
+- Создание задачи:
+
+task = asyncio.create_task(blink(led, 1000))
+
+
+- Ожидание с таймаутом:
+
+await asyncio.wait_for(some_coro(), 5)		# секунды
+
+
+- Отмена задачи:
+
+task.cancel()
+
+
+- Важно: в `asyncio` блокирующие операции (`time.sleep`, долгие циклы) останавливают весь цикл событий. Используйте `await asyncio.sleep_ms()` и неблокирующие драйверы.
+
+
+
+	--- MIP: УСТАНОВКА ПАКЕТОВ ---
+
+ = Базовые команды:
+
+- Установить пакет из micropython-lib:
+
+import mip
+mip.install('umqtt.simple')
+
+
+- Установить конкретную версию:
+
+mip.install('pkgname', version='1.2.3')
+
+
+- Установить исходники (.py вместо .mpy):
+
+mip.install('pkgname', mpy=False)
+
+
+- Установить из GitHub (если поддерживается):
+
+mip.install('github:org/repo/path/package.json')
+
+
+- Требуется сеть: `mip` работает на платах с Wi-Fi и после подключения к сети. Если сети нет — пакет можно загрузить вручную как файл `.py`/`.mpy`.
+
+
+
+	--- OTA-ОБНОВЛЕНИЯ ---
+
+ = Общая идея:
+
+- OTA для MicroPython — это либо обновление **файлов кода** по Wi-Fi (WebREPL, HTTP, MQTT), либо обновление **прошивки** через OTA-раздел (у ESP32).
+- Простые решения: `micro-ota`, `micropython-espFOTA`, `OTAUpdateManager`; многие используют WebREPL для загрузки новых файлов.
+
+ = WebREPL (базовый OTA-подобный сценарий):
+
+- Включить WebREPL на плате:
+
+import webrepl_setup		# интерактивно задать пароль
+
+
+- Подключиться с ПК к `ws://<ip>:8266/` и загрузить новые файлы; после перезагрузки плата запустит обновлённый `main.py`.
+
+ = Безопасность OTA:
+
+- Не отдавайте OTA-эндпоинт без аутентификации.
+- Проверяйте целостность (хэш) и, по возможности, подпись файла перед заменой `main.py`.
+- На ESP32 обновление прошивки можно делать через `esp32.Partition` (OTA-раздел), но это требует подготовки образа и аккуратной работы с разделами; для учебных задач чаще достаточно файлового OTA.
+
+
+
+	--- WATCHDOG TIMER (WDT) ---
+
+ = Защита от зависаний:
+
+- Сторожевой таймер перезагружает систему, если программа не «покормила» его вовремя:
+
+from machine import WDT
+wdt = WDT(timeout=5000)		# 5 секунд
+# ... рабочий цикл ...
+wdt.feed()			# периодически вызывать
+
+
+- Важно: после включения WDT обычно нельзя остановить или изменить таймаут. На ESP8266 таймаут может быть фиксирован системой.
+
+
+- Не кормите WDT в прерываниях и не ставьте слишком маленький таймаут: перезагрузка при долгой операции будет ложной.
+
+
+
+	--- RTC: ЧАСЫ РЕАЛЬНОГО ВРЕМЕНИ ---
+
+ = Встроенный RTC:
+
+- Установка и чтение даты/времени:
+
+from machine import RTC
+rtc = RTC()
+rtc.datetime((2026, 1, 15, 3, 12, 30, 0, 0))
+print(rtc.datetime())		# (year, month, day, weekday, hour, minute, second, subsecond)
+
+
+- Формат: `(год, месяц, день, день_недели, часы, минуты, секунды, микросекунды)`. День недели: 0 — понедельник (зависит от порта; проверяйте на своей плате).
+
+
+ = Внешний RTC (DS3231/DS1307 по I2C):
+
+- Если нужна точность и сохранение времени при отключении питания — используйте внешнюю микросхему RTC с батарейкой; работайте с ней через I2C-драйвер (готовые библиотеки `ds3231`, `ds1307`).
+
+
+
+	--- SD-КАРТА (SPI) ---
+
+ = Подключение и монтирование:
+
+- Модуль SD-карты по SPI: CS — отдельный пин, остальные линии общие с SPI.
+- Монтирование через `sdcard` и `vfs`:
+
+import machine, sdcard, vfs, os
+spi = machine.SPI(1, baudrate=1_000_000, sck=machine.Pin(18), mosi=machine.Pin(23), miso=machine.Pin(19))
+sd = sdcard.SDCard(spi, machine.Pin(5))
+vfs.mount(sd, '/sd')
+os.listdir('/sd')
+
+
+- После монтирования работайте с файлами как обычно: `open('/sd/log.txt', 'a')`.
+- На некоторых портах класс `SDCard` может требовать `machine.SDCard` или других параметров; проверяйте `dir(machine)`.
+
+
+
+	--- LORA (SX127x) ---
+
+ = Библиотека ulora:
+
+- Для модулей SX1276/SX1278 используйте `ulora` (лёгкая библиотека для MicroPython):
+
+from machine import Pin, SPI
+from ulora import LoRa, ModemConfig
+
+spi = SPI(1, baudrate=5_000_000, sck=Pin(18), mosi=Pin(23), miso=Pin(19))
+lora = LoRa(spi, cs=Pin(5), reset=Pin(14), frequency=868_000_000,
+            modem_config=ModemConfig.Bw125Cr45Sf128, tx_power=14)
+
+
+- Отправка и приём:
+
+lora.send(b'Hello LoRa')
+if lora.check():
+    msg = lora.recv()
+    print(msg)
+
+
+- Частотный диапазон и мощность зависят от региона; настройки модуляции (`sf`, `bw`, `cr`) должны совпадать на обеих сторонах.
+
+
+
+	--- GPS (NMEA) ---
+
+ = Чтение NMEA по UART:
+
+- GPS-модули обычно выдают строки NMEA (`$GNRMC`, `$GNGGA`) на скорости 9600 или 115200.
+- Читайте UART и разбирайте строки:
+
+import machine
+uart = machine.UART(1, baudrate=9600, tx=machine.Pin(16), rx=machine.Pin(17))
+line = uart.readline()
+if line:
+    print(line)
+
+
+- Разбор NMEA: можно использовать лёгкий парсер `light-nmea-micropython` или разбирать вручную:
+
+parts = line.decode().strip().split(',')
+if parts[0] == '$GNRMC' and parts[2] == 'A':
+    lat = parts[3]; lon = parts[5]
+    print('Координаты:', lat, lon)
+
+
+- Важно: координаты в NMEA имеют формат `ddmm.mmmm`; для десятичных градусов нужна конвертация (`dd + mm.mmmm/60`).
+
+
+
+	--- RFID / RC522 (SPI) ---
+
+ = Библиотека MFRC522:
+
+- Модуль RC522 работает по SPI; используйте библиотеку `mfrc522` или `MFRC522`:
+
+from machine import Pin, SPI
+from mfrc522 import MFRC522
+
+spi = SPI(1, baudrate=500_000, polarity=0, phase=0, sck=Pin(18), mosi=Pin(23), miso=Pin(19))
+rdr = MFRC522(spi=spi, gpioRst=Pin(4), gpioCs=Pin(5))
+
+
+- Чтение карты:
+
+while True:
+    stat, tag_type = rdr.request(rdr.REQIDL)
+    if stat == rdr.OK:
+        stat, uid = rdr.anticoll()
+        if stat == rdr.OK:
+            print('UID:', uid)
+
+
+- Питание RC522 — 3.3 В; некоторые модули плохо работают от 5 В без преобразователя уровней.
+
+
+
+	--- CAN (MCP2515 по SPI) ---
+
+ = Подключение:
+
+- Контроллер MCP2515/MCP25625 подключается по SPI; CAN-шина — витая пара CAN_H/CAN_L.
+- Библиотеки: `canbus` (для некоторых плат), `mcp2515`; на ESP32 иногда используют встроенный TWAI-контроллер (если поддерживается прошивкой).
+
+ = Пример инициализации (зависит от библиотеки):
+
+from machine import Pin, SPI
+from canbus import Can, CanMsg
+
+spi = SPI(1, baudrate=8_000_000, sck=Pin(18), mosi=Pin(23), miso=Pin(19))
+can = Can(spi, cs=Pin(5), int_pin=Pin(4))	# int_pin опционален
+can.begin()
+can.send(CanMsg(can_id=0x123, data=b'\x01\x02'))
+
+
+- CAN требует терминаторов 120 Ом на концах шины; без них связь нестабильна или отсутствует.
+
+
+
+	--- MODBUS RTU (RS485) ---
+
+ = Аппаратная часть:
+
+- RS485-трансивер (MAX485) подключается к UART; направление DE/RE управляется отдельным пином.
+- Библиотеки: `micropython-modbus`, `ModbusRTUMaster`/`ModbusRTUSlave` (для некоторых портов), специализированные библиотеки датчиков.
+
+ = Пример мастера (условно):
+
+from machine import UART, Pin
+import modbus
+
+uart = UART(1, baudrate=9600, tx=Pin(16), rx=Pin(17))
+de = Pin(4, Pin.OUT)
+master = modbus.ModbusRTUMaster(uart, de)
+coils = master.read_coils(slave_addr=1, starting_addr=0, coil_qty=8)
+
+
+- Modbus RTU использует таймауты между кадрами; при длинных линиях снижайте скорость и проверяйте согласование.
+
+
+
+	--- E-PAPER (E-INK) ---
+
+ = Особенности:
+
+- E-paper обновляется медленно, потребляет энергию только при обновлении, но имеет ограниченное число циклов обновления.
+- Драйверы зависят от контроллера: SSD1677, UC8176, SSD1680 и др. Часто используются библиотеки Waveshare для конкретной панели.
+
+ = Пример (условно, для SSD1677):
+
+import epaper
+display = epaper.EPD(spi, cs, dc, rst, busy)
+display.init()
+display.fill(0xFF)		# белый
+display.text('Hello e-paper', 10, 10, 0)
+display.show()			# полное обновление
+# display.show_partial()	# частичное обновление (если поддерживается)
+
+
+- Не обновляйте e-paper слишком часто; после выключения изображение сохраняется.
+
+
+
+	--- ST7735 / ST7789 (TFT SPI) ---
+
+ = Библиотека st7789py_mpy:
+
+- Для ST7789 (и совместимых) используйте `st7789py_mpy`; для ST7735 — соответствующие драйверы.
+
+ = Пример инициализации (ST7789, SPI):
+
+import st7789
+from machine import Pin, SPI
+
+spi = SPI(1, baudrate=30_000_000, sck=Pin(18), mosi=Pin(23))
+tft = st7789.ST7789(spi, 240, 240, reset=Pin(4), dc=Pin(2), cs=Pin(5), backlight=Pin(15))
+tft.init()
+tft.fill(st7789.BLACK)
+tft.text('Hello TFT', 10, 10, st7789.WHITE)
+
+
+- ST7735 часто имеет смещение (offset) 1–2 пикселя; в драйвере может потребоваться параметр `offset` или `rotation`.
+
+
+
+	--- ПРЕРЫВАНИЯ И ТАЙМЕРЫ ---
+
+ = Pin.irq():
+
+- Обработчик прерывания по фронту:
+
+from machine import Pin
+button = Pin(4, Pin.IN, Pin.PULL_UP)
+def on_press(pin):
+    print('Pressed')
+button.irq(trigger=Pin.IRQ_FALLING, handler=on_press)
+
+
+- Внутри обработчика нельзя делать долгие операции, выделять много памяти или использовать `print` в некоторых портах; лучше ставить флаг и обрабатывать в основном цикле.
+
+
+ = Timer:
+
+- Программный таймер:
+
+from machine import Timer
+tim = Timer(0)
+tim.init(period=1000, mode=Timer.PERIODIC, callback=lambda t: print('tick'))
+
+
+- `mode=Timer.ONE_SHOT` — однократный запуск. Таймеры удобны для периодических опросов, но не для точных микросекундных задержек.
+
+
+
+	--- ФАЙЛОВАЯ СИСТЕМА И LITTLEFS ---
+
+ = Встроенная ФС:
+
+- В MicroPython на ESP32/Pico обычно используется LittleFS или FAT в зависимости от прошивки и разметки.
+- Основные операции: `os.listdir()`, `os.mkdir()`, `os.remove()`, `os.rename()`, `open()`.
+- Свободное место: `os.statvfs('/')` (если поддерживается).
+
+ = Монтирование внешней ФС:
+
+- SD-карта монтируется через `vfs.mount(sd, '/sd')` (см. раздел SD-карта).
+- Не монтируйте две ФС в одну точку; после работы с SD-картой размонтируйте её (`vfs.umount('/sd')`), чтобы избежать повреждения данных.
+
+
+
+	--- ЦАП (DAC) ---
+
+ = machine.DAC (если поддерживается):
+
+- На ESP32 есть два 8-битных ЦАП-канала (GPIO25, GPIO26):
+
+from machine import DAC, Pin
+dac = DAC(Pin(25))
+dac.write(128)		# 0..255, среднее напряжение
+
+
+- Если DAC отсутствует, аналоговый выход можно имитировать через PWM + фильтр низких частот (RC), но это не истинный ЦАП.
+
+
+
+	--- ШАГОВЫЕ ДВИГАТЕЛИ (ULN2003 + 28BYJ-48) ---
+
+ = Простое управление:
+
+- Драйвер ULN2003 управляет катушками; последовательность шагов задаётся вручную.
+- Пример полушагового режима (упрощённо):
+
+from machine import Pin
+import time
+
+pins = [Pin(i, Pin.OUT) for i in (4, 5, 6, 7)]
+seq = [(1,0,0,0), (1,1,0,0), (0,1,0,0), (0,1,1,0),
+       (0,0,1,0), (0,0,1,1), (0,0,0,1), (1,0,0,1)]
+for step in seq:
+    for p, v in zip(pins, step):
+        p.value(v)
+    time.sleep_ms(2)
+
+
+- Не подавайте питание на катушки постоянно после остановки — двигатель и драйвер греются; отключайте питание или обесточивайте выводы.
+
+
+
+	--- WEBREPL И СОКЕТЫ ---
+
+ = WebREPL:
+
+- Включение:
+
+import webrepl_setup		# задать пароль, перезагрузить
+
+
+- По умолчанию WebREPL слушает порт 8266; подключайтесь с ПК через `webrepl_cli.py` или браузер по адресу `http://micropython.org/webrepl/`.
+
+
+ = Сокеты TCP/UDP:
+
+- TCP-клиент:
+
+import socket
+s = socket.socket()
+s.connect(('example.com', 80))
+s.send(b'GET / HTTP/1.0\r\n\r\n')
+data = s.recv(1024)
+s.close()
+
+
+- UDP:
+
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.sendto(b'ping', ('192.168.1.100', 5000))
+
+
+- Для сервера: `s.bind(('0.0.0.0', 8080))`, `s.listen(1)`, `conn, addr = s.accept()`.
+
+
+
+	--- NTP И HTTPS-СЕРВЕР ---
+
+ = NTP (синхронизация времени):
+
+- После подключения к Wi-Fi:
+
+import ntptime
+ntptime.settime()		# устанавливает системное время (RTC) по NTP
+
+
+- Часовой пояс учитывайте вручную: NTP отдаёт UTC; для местного времени прибавляйте смещение.
+
+
+ = HTTPS-сервер (минимальный):
+
+- HTTPS требует SSL-контекста и сертификата. На MicroPython это ресурсоёмко; чаще делают HTTP-сервер и при необходимости проксируют через reverse-proxy.
+- Упрощённый HTTP-сервер:
+
+import socket
+s = socket.socket()
+s.bind(('0.0.0.0', 80))
+s.listen(1)
+while True:
+    conn, addr = s.accept()
+    request = conn.recv(1024)
+    conn.send(b'HTTP/1.0 200 OK\r\n\r\nHello')
+    conn.close()
+
+
+- Для HTTPS на ESP32 с mbedtls можно обернуть сокет в `ssl.wrap_socket(..., server_side=True)`, но потребуется сертификат и запас RAM; на Pico W это особенно ограничено.
+
+
+
+	--- ШИФРОВАНИЕ ФАЙЛОВ И СЕКРЕТОВ ---
+
+ = Простое шифрование (ucryptolib):
+
+- AES-CBC (пример, ключ и IV должны быть одинаковыми при шифровании/дешифровании):
+
+import ucryptolib
+key = b'16bytekey1234567'	# 16 байт для AES-128
+iv = b'16byteiv12345678'
+cipher = ucryptolib.aes(key, 1, iv)		# 1 = CBC
+enc = cipher.encrypt(b'secret data...')		# длина кратна 16
+
+
+- Для дешифрования создайте новый объект `ucryptolib.aes(key, 1, iv)` и вызовите `decrypt`.
+
+
+- Важно: это не заменяет аппаратную защиту; при физическом доступе ключ можно извлечь. Для чувствительных данных используйте внешний secure element или хотя бы не храните ключ в открытом виде рядом с зашифрованным файлом.
+
+
+
+	--- VIPER И ОПТИМИЗАЦИЯ ПАМЯТИ ---
+
+ = @micropython.viper:
+
+- Ускоряет критичные участки за счёт типизации и отказа от некоторых проверок:
+
+@micropython.viper
+def sum_array(arr: ptr8, n: int) -> int:
+    total = 0
+    for i in range(n):
+        total += arr[i]
+    return total
+
+
+- Viper-функции ограничены в возможностях (не всё поддерживается); используйте только там, где действительно нужна скорость.
+
+
+ = Экономия RAM:
+
+- Вызывайте `gc.collect()` перед выделением больших буферов.
+- Проверяйте память: `micropython.mem_info()`, `gc.mem_free()`.
+- Избегайте создания больших списков/строк в циклах; переиспользуйте буферы (`bytearray`).
+- `.mpy`-файлы занимают меньше RAM при импорте, чем `.py`; `mip.install(..., mpy=True)` (по умолчанию) предпочтителен.
+
+
+
+	--- СБОРКА ПРОШИВКИ (КРАТКО) ---
+
+ = Общая последовательность (Linux/Debian):
+
+- Установить зависимости: `git`, `make`, `gcc-arm-none-eabi`, `libffi-dev`, `pkg-config`, `python3`, `pip`.
+- Клонировать репозиторий: `git clone https://github.com/micropython/micropython`.
+- Собрать mpy-cross: `cd micropython/mpy-cross && make`.
+- Перейти в порт: `cd ports/esp32` (или `ports/rp2`).
+- Собрать: `make submodules && make` (для ESP32 может потребоваться `IDF_PATH` и установленный ESP-IDF; для RP2 — `make -C ports/rp2 BOARD=RPI_PICO`).
+- Прошить полученный `.bin`/`.uf2` через `esptool` или копированием на диск BOOTSEL.
+
+
+- Сборка нужна, если требуется включить редкий модуль, уменьшить размер прошивки или применить патчи; для большинства задач достаточно готовых сборок с micropython.org.
+
+
+
+	--- BLUETOOTH CLASSIC: ВАЖНОЕ ПРИМЕЧАНИЕ ---
+
+ = Поддержка в MicroPython:
+
+- Официально поддерживается **только BLE** (Central/Peripheral/Broadcaster/Observer, GATT, L2CAP). Bluetooth Classic (SPP, A2DP, HID, PS3-контроллеры) в стандартных прошивках ESP32 **недоступен**.
+- Если нужен Classic — используйте внешний модуль (HC-05/HC-06 по UART) или переходите на другую среду (Arduino/ESP-IDF), где Classic-профили реализованы.
