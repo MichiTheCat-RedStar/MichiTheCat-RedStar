@@ -1,0 +1,613 @@
+	--- ПЕРВЫЙ ЗАПУСК ---
+
+ = Прошивка Pico:
+
+- Скачать .uf2 с micropython.org/download/RPI_PICO (или RPI_PICO_W)
+- Зажать BOOTSEL, подключить USB → появится диск RPI-RP2
+- Скопировать .uf2 на диск → плата сама перезагрузится
+
+
+ = Подключение с ПК (Linux):
+
+- Установка mpremote:
+
+pipx install mpremote
+
+
+- Права на порт (однократно, затем перелогиниться):
+
+sudo usermod -aG dialout $USER
+
+
+- Подключение (REPL):
+
+mpremote
+
+
+- Порт явно:
+
+mpremote connect /dev/ttyACM0
+
+
+- Быстрые команды:
+
+mpremote run script.py			# выполнить из RAM
+mpremote fs cp main.py :main.py	# на плату (автозапуск)
+mpremote fs cp :log.txt log.txt	# с платы
+mpremote fs ls					# список файлов
+mpremote reset					# перезагрузить
+mpremote mount .					# монтировать текущую папку
+
+
+
+	--- КАРТА ПИНОВ PICO ---
+
+ = Что умеет каждый GPIO:
+
+- GP0-GP28: GPIO + PWM (все пины)
+- ADC: только GP26 (ADC0), GP27 (ADC1), GP28 (ADC2)
+- I2C0: GP0/GP1, GP4/GP5, GP8/GP9, GP12/GP13, GP16/GP17, GP20/GP21
+- I2C1: GP2/GP3, GP6/GP7, GP10/GP11, GP14/GP15, GP18/GP19, GP26/GP27
+- SPI0: GP0-GP3, GP4-GP7, GP16-GP19
+- SPI1: GP8-GP11, GP12-GP15
+- UART0: GP0/GP1, GP12/GP13, GP16/GP17
+- UART1: GP4/GP5, GP8/GP9
+
+
+ = Питание:
+
+- 3V3(OUT) — 3.3 В для модулей (макс. ~300 мА суммарно)
+- VBUS — 5 В от USB (сервоприводы, реле, моторы)
+- VSYS — вход питания 1.8-5.5 В (батарея)
+- GND — общая земля (обязательно соединять с модулями)
+
+
+ = Встроенный светодиод:
+
+- Pico (обычный): GP25
+- Pico W: WL_GPIO0 → используйте Pin("LED")
+- Pico 2 / 2 W: аналогично (Pin("LED"))
+
+
+
+	--- ЦИФРОВОЙ ВЫХОД (GPIO OUT) ---
+
+ = Светодиод:
+
+- Схема: GPIO → резистор 220-330 Ом → анод LED → катод → GND
+- Код:
+
+from machine import Pin
+led = Pin(15, Pin.OUT)
+led.value(1)	# включить
+led.value(0)	# выключить
+led.toggle()	# переключить
+
+
+ = Реле / транзистор:
+
+- GPIO → резистор 1-10 кОм → база транзистора → нагрузка
+- Модули реле часто требуют 5 В (VCC → VBUS), сигнал 3.3 В
+
+
+ = Несколько пинов сразу:
+
+pins = [Pin(i, Pin.OUT) for i in (14, 15, 16, 17)]
+for p in pins:
+    p.value(1)
+
+
+
+	--- ЦИФРОВОЙ ВХОД (GPIO IN) ---
+
+ = Кнопка:
+
+- Схема: GPIO → кнопка → GND (внутренняя подтяжка к 3.3 В)
+- Код:
+
+from machine import Pin
+btn = Pin(14, Pin.IN, Pin.PULL_UP)
+btn.value()		# 1 — отпущена, 0 — нажата
+
+
+- Без подтяжки (внешний резистор 10 кОм к 3.3 В):
+
+btn = Pin(14, Pin.IN, Pin.PULL_DOWN)
+
+
+ = Датчик движения (PIR):
+
+- VCC → 3V3, GND → GND, OUT → GPIO (вход)
+- При обнаружении движения OUT = 1
+
+
+ = Дребезг кнопки:
+
+- Аппаратно: конденсатор 100 нФ параллельно кнопке
+- Программно: задержка 20-50 мс или прерывание + таймер
+
+
+
+	--- ШИМ (PWM) ---
+
+ = Базовый ШИМ:
+
+- Светодиод на GP15, яркость 50%:
+
+from machine import Pin, PWM
+pwm = PWM(Pin(15), freq=1000, duty_u16=32768)
+# duty_u16: 0..65535 (0%..100%)
+
+
+ = Плавное затухание:
+
+from time import sleep_ms
+for d in range(0, 65536, 4096):
+    pwm.duty_u16(d)
+    sleep_ms(50)
+
+
+ = Точная длительность импульса (duty_ns):
+
+pwm.duty_ns(500_000)	# 500 мкс — удобно для сервоприводов
+
+
+ = Частота:
+
+pwm.freq(20000)		# 20 кГц — для моторов, чтобы не пищало
+
+
+
+	--- АЦП (ADC) ---
+
+ = Чтение напряжения:
+
+- Только GP26, GP27, GP28 (12 бит, 0..65535 через read_u16)
+
+from machine import ADC, Pin
+adc = ADC(Pin(26))
+raw = adc.read_u16()			# 0..65535
+voltage = raw * 3.3 / 65535		# в вольтах
+print(voltage)
+
+
+ = Потенциометр:
+
+- Схема: 3V3 → потенциометр → GND, средний вывод → GP26
+- Крутите — читайте напряжение
+
+
+ = Делитель напряжения (для >3.3 В):
+
+- Например, измерить 5 В: R1=10к, R2=20к, средняя точка → GP26
+- Реальное напряжение = voltage * (R1+R2) / R2
+
+
+ = Термистор (NTC 10к):
+
+- Делитель: 3V3 → R1 (10к) → GP26 → термистор → GND
+- По напряжению и формуле Стейнхарта-Харта считаем температуру
+
+
+
+	--- I2C (ПОДКЛЮЧЕНИЕ МОДУЛЕЙ) ---
+
+ = Схема подключения:
+
+- VCC → 3V3, GND → GND, SCL → GPx, SDA → GPy
+- На шине может быть несколько устройств (разные адреса)
+- Подтяжка 4.7-10 кОм к 3.3 В — на модулях обычно уже есть
+
+
+ = Сканер шины (первое, что стоит запускать):
+
+from machine import I2C, Pin
+i2c = I2C(0, scl=Pin(1), sda=Pin(0), freq=400000)
+print(i2c.scan())		# например [0x3C]
+
+
+ = Чтение/запись:
+
+i2c.readfrom(0x3C, 4)					# 4 байта от устройства
+i2c.readfrom_mem(0x3C, 0x01, 2)			# 2 байта из регистра 0x01
+i2c.writeto_mem(0x3C, 0x01, b'\xFF')	# записать байт в регистр
+
+
+ = Программный I2C (если заняты аппаратные пины):
+
+from machine import SoftI2C, Pin
+i2c = SoftI2C(scl=Pin(5), sda=Pin(4), freq=100000)
+
+
+ = Типичные адреса:
+
+- SSD1306 OLED: 0x3C или 0x3D
+- BME280: 0x76 или 0x77
+- MPU6050: 0x68
+- DS3231 RTC: 0x68
+
+
+
+	--- SPI (БЫСТРЫЕ МОДУЛИ) ---
+
+ = Схема подключения:
+
+- VCC → 3V3, GND → GND
+- SCK → GPx, MOSI → GPy, MISO → GPz, CS → GPw (отдельный на каждое устройство)
+
+
+ = Инициализация:
+
+from machine import SPI, Pin
+spi = SPI(0, baudrate=1_000_000, polarity=0, phase=0,
+          sck=Pin(2), mosi=Pin(3), miso=Pin(4))
+
+
+ = Чтение/запись:
+
+cs = Pin(5, Pin.OUT)
+cs.value(0)			# выбрать устройство
+spi.write(b'\x01\x02')
+data = spi.read(4)
+cs.value(1)			# отпустить
+
+
+ = Типичные модули:
+
+- SD-карта: SCK/MOSI/MISO + CS
+- RC522 (RFID): SCK/MOSI/MISO + CS + RST
+- ST7735/ST7789 (TFT): SCK/MOSI + CS + DC + RST + подсветка
+- ILI9341 (TFT): аналогично ST7789
+
+
+
+	--- UART (МЕЖДУ ПЛАТАМИ И МОДУЛЯМИ) ---
+
+ = Схема подключения:
+
+- TX одной платы → RX другой, GND → GND
+- Уровни 3.3 В (5 В напрямую нельзя!)
+
+
+ = Инициализация и обмен:
+
+from machine import UART, Pin
+uart = UART(0, baudrate=115200, tx=Pin(0), rx=Pin(1))
+uart.write('ping\n')
+if uart.any():
+    data = uart.read()
+    print(data)
+
+
+ = GPS (NMEA, 9600 бод):
+
+- VCC → 3V3, GND → GND, TX GPS → RX платы, RX GPS → TX платы
+- Читаем строки: line = uart.readline()
+
+
+ = HC-05/06 (Bluetooth SPP):
+
+- VCC → 3V3/5V, GND → GND, TX/RX перекрёстно
+- AT-команды для настройки (обычно 9600 бод)
+
+
+
+	--- WI-FI (ТОЛЬКО PICO W) ---
+
+ = Подключение к точке доступа:
+
+import network
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+while not wlan.isconnected():
+    pass
+print(wlan.ifconfig())		# (ip, mask, gw, dns)
+
+
+ = Сканирование сетей:
+
+wlan.scan()
+
+
+ = Режим точки доступа:
+
+ap = network.WLAN(network.AP_IF)
+ap.active(True)
+ap.config(essid='Pico-AP', password='12345678')
+
+
+ = HTTP-запрос (urequests):
+
+import urequests
+r = urequests.get('http://httpbin.org/get')
+print(r.status_code, r.text)
+r.close()
+
+
+- Если нет: import mip; mip.install('urequests')
+
+
+ = NTP (точное время):
+
+import ntptime
+ntptime.settime()		# UTC, часовой пояс добавляйте сами
+
+
+ = Важно:
+
+- Wi-Fi инициализировать в главном потоке (не в прерываниях)
+- Потребляет много — для батарейных отключать после работы
+- wlan.active(False) перед сном
+
+
+
+	--- ТАЙМЕРЫ И ПРЕРЫВАНИЯ ---
+
+ = Прерывание по кнопке:
+
+from machine import Pin
+btn = Pin(14, Pin.IN, Pin.PULL_UP)
+
+def on_press(pin):
+    print('Pressed')
+
+btn.irq(trigger=Pin.IRQ_FALLING, handler=on_press)
+
+
+- Внутри обработчика — минимум работы, только флаг:
+
+pressed = False
+def on_press(pin):
+    global pressed
+    pressed = True
+
+# в главном цикле: if pressed: ...
+
+
+ = Периодический таймер:
+
+from machine import Timer
+tim = Timer()
+tim.init(period=1000, mode=Timer.PERIODIC,
+         callback=lambda t: print('tick'))
+
+
+ = Однократный таймер:
+
+tim.init(period=500, mode=Timer.ONE_SHOT,
+         callback=lambda t: print('once'))
+
+
+
+	--- СОН И ЭНЕРГОСБЕРЕЖЕНИЕ ---
+
+ = Снижение частоты (экономия):
+
+import machine
+machine.freq(48000000)		# 48 МГц вместо 125
+machine.freq(125000000)		# вернуть
+
+
+ = Отключение периферии:
+
+- Wi-Fi: wlan.active(False)
+- Дисплей: oled.poweroff() или отключить питание пином
+- Пины: перевести в Pin.IN (если не управляют ничем)
+
+
+ = Особенность Pico:
+
+- У Pico НЕТ настоящего deep sleep как у ESP32
+- Есть DORMANT (в некоторых сборках) — крайне низкое потребление
+- Экономия — за счёт частоты и отключения периферии
+
+
+ = Пробуждение по кнопке:
+
+- Использовать прерывание или опрос в цикле
+- Для батарейных — цикл «проснулся, поработал, сон» на таймере
+
+
+
+	--- ФАЙЛОВАЯ СИСТЕМА ---
+
+ = Основные операции:
+
+import os
+os.listdir()					# список файлов
+os.mkdir('data')				# создать папку
+os.remove('file.txt')			# удалить файл
+os.rename('a.txt', 'b.txt')		# переименовать
+os.stat('main.py')				# размер, время
+
+
+ = Свободное место:
+
+import os
+stat = os.statvfs('/')
+free = stat[0] * stat[3]	# свободно байт
+
+
+ = Файлы:
+
+with open('log.txt', 'a') as f:
+    f.write('hello\n')
+
+with open('log.txt') as f:
+    for line in f:
+        print(line)
+
+
+ = Автозапуск:
+
+- main.py в корне — запускается при включении
+- boot.py — выполняется первым (настройка)
+
+
+ = Загрузка файлов с ПК:
+
+mpremote fs cp main.py :main.py
+mpremote fs cp :log.txt log.txt
+
+
+ = Удобная разработка — монтирование:
+
+mpremote mount .
+# Локальные файлы видны на плате, run сразу с изменениями
+
+
+
+	--- ГОТОВЫЕ РЕЦЕПТЫ ---
+
+ = Мигание встроенным LED (Pico W):
+
+from machine import Pin
+from time import sleep
+
+led = Pin("LED", Pin.OUT)	# обычный Pico: Pin(25, Pin.OUT)
+while True:
+    led.toggle()
+    sleep(0.5)
+
+
+ = Кнопка + LED (нажата → горит):
+
+from machine import Pin
+from time import sleep
+
+led = Pin(15, Pin.OUT)
+btn = Pin(14, Pin.IN, Pin.PULL_UP)
+
+while True:
+    led.value(not btn.value())
+    sleep(0.01)
+
+
+ = Сканер I2C (запустить первым делом):
+
+from machine import I2C, Pin
+i2c = I2C(0, scl=Pin(1), sda=Pin(0), freq=400000)
+print('I2C:', [hex(a) for a in i2c.scan()])
+
+
+ = OLED SSD1306 (Hello, Pico!):
+
+from machine import I2C, Pin
+import ssd1306
+
+i2c = I2C(0, scl=Pin(1), sda=Pin(0))
+oled = ssd1306.SSD1306_I2C(128, 64, i2c)
+
+oled.fill(0)
+oled.text('Hello, Pico!', 0, 0)
+oled.text('MicroPython', 0, 16)
+oled.show()
+
+
+- Если модуля нет: import mip; mip.install('ssd1306')
+
+
+ = DHT22 (температура и влажность):
+
+import dht
+from machine import Pin
+from time import sleep
+
+d = dht.DHT22(Pin(4))		# DATA → GP4, VCC → 3V3, GND → GND
+sleep(1)
+while True:
+    d.measure()
+    print('T={:.1f}C H={:.1f}%'.format(d.temperature(), d.humidity()))
+    sleep(2)
+
+
+ = Сервопривод SG90 (0-180°):
+
+from machine import Pin, PWM
+from time import sleep
+
+servo = PWM(Pin(15), freq=50)	# сигнал → GP15, питание → VBUS (5В)
+
+def set_angle(angle):
+    us = 500 + (2500 - 500) * angle // 180
+    servo.duty_ns(us * 1000)
+
+for a in (0, 90, 180, 90, 0):
+    set_angle(a)
+    sleep(1)
+
+
+ = Wi-Fi + мигание (Pico W):
+
+import network
+from machine import Pin
+from time import sleep
+
+led = Pin("LED", Pin.OUT)
+wlan = network.WLAN(network.STA_IF)
+wlan.active(True)
+wlan.connect('SSID', 'PASSWORD')
+
+while not wlan.isconnected():
+    led.toggle()
+    sleep(0.2)
+led.on()
+print('Connected:', wlan.ifconfig()[0])
+
+
+ = АЦП + потенциометр (вольтметр):
+
+from machine import ADC, Pin
+from time import sleep
+
+adc = ADC(Pin(26))
+while True:
+    v = adc.read_u16() * 3.3 / 65535
+    print('{:.2f} V'.format(v))
+    sleep(0.5)
+
+
+
+	--- ЧАСТЫЕ ОШИБКИ ---
+
+ = Не работает I2C:
+
+- Проверить i2c.scan() — если пусто, неверные пины или нет подтяжки
+- Проверить питание модуля (3V3, не 5В)
+- SDA/SCL не перепутаны
+
+
+ = Не работает SPI:
+
+- CS должен быть LOW при обмене
+- Снизить baudrate до 1 МГц для диагностики
+- MISO/MOSI не перепутаны
+
+
+ = Не запускается main.py:
+
+- Файл должен быть в корне (/main.py)
+- Нет синтаксической ошибки (проверить mpremote run main.py)
+- Плата перезагружена (mpremote reset)
+
+
+ = Плата не определяется:
+
+- Зажать BOOTSEL при подключении → режим прошивки
+- Проверить ls /dev/ttyACM* (Linux)
+- Права: sudo usermod -aG dialout $USER + перелогин
+
+
+ = Сервопривод дёргается:
+
+- Питание от VBUS (5В), не от 3V3
+- Общий GND с платой
+- Конденсатор 100-470 мкФ по питанию
+
+
+ = DHT22 возвращает ошибку:
+
+- Задержка 1-2 с после включения
+- Подтяжка 4.7-10 кОм на DATA (часто уже есть на модуле)
+- Не опрашивать чаще 1 раза в 2 секунды
